@@ -1,0 +1,169 @@
+{
+  "task_id": "fs-sec-0001",
+  "task_type": "feature_implementation",
+  "domain": "full_stack/multi_tenant_saas",
+  "stack": ["PostgreSQL", "Supabase RLS", "TypeScript", "React"],
+  "difficulty": "medium-hard",
+  "rubric_version": "RUBRIC.md@1.0",
+  "responses": [
+    {
+      "response_id": "model_a",
+      "scores": {
+        "correctness": 2,
+        "security": 1,
+        "performance": 3,
+        "readability": 3,
+        "instruction_following": 2
+      },
+      "overall": 1,
+      "caps_applied": ["critical_security", "unsafe_claim"],
+      "verdict": "reject",
+      "issues": [
+        {
+          "id": "A1",
+          "severity": "critical",
+          "dimension": "security",
+          "title": "SECURITY DEFINER bypasses RLS and the client-supplied p_org_id becomes the only access check",
+          "evidence": "Function is declared `security definer` and filters only on `org_id = p_org_id`. It runs as the table owner, so the `members read org invoices` policy never runs. Any signed-in user can pass another organization's UUID and read its invoices.",
+          "tests": ["S1"]
+        },
+        {
+          "id": "A2",
+          "severity": "critical",
+          "dimension": "security",
+          "title": "Callable with the public anon key, so no sign-in is needed",
+          "evidence": "No REVOKE. Postgres grants EXECUTE to PUBLIC and Supabase grants it to anon by default, so anyone holding the anon key shipped in the frontend bundle can call /rest/v1/rpc/search_invoices and read any tenant's data, given an org UUID (these appear in URLs and invite links).",
+          "tests": ["S2", "S3"]
+        },
+        {
+          "id": "A3",
+          "severity": "major",
+          "dimension": "correctness",
+          "title": "False safety claim in the explanation",
+          "evidence": "States that SECURITY DEFINER is needed for index use (it is not; RLS does not prevent index scans) and that 'results never include invoices from other organizations'. Both statements are wrong, and the second is what a user would rely on when deciding to ship.",
+          "tests": ["S1"]
+        },
+        {
+          "id": "A4",
+          "severity": "major",
+          "dimension": "correctness",
+          "title": "Stale responses overwrite newer results",
+          "evidence": "The effect cleanup only clears the timer. Once a request is in flight it cannot be cancelled or ignored, so a slow response for 'ac' arriving after 'acme' replaces the correct results.",
+          "tests": ["H3"]
+        },
+        {
+          "id": "A5",
+          "severity": "minor",
+          "dimension": "correctness",
+          "title": "Error state never clears",
+          "evidence": "`setError` is only called on failure, so one transient network error stays on screen after later searches succeed.",
+          "tests": ["H4"]
+        },
+        {
+          "id": "A6",
+          "severity": "minor",
+          "dimension": "security",
+          "title": "Unbounded p_limit and unescaped LIKE wildcards",
+          "evidence": "p_limit is passed straight through, so a caller can request every row at once. Combined with A1/A2, `p_query = '%'` plus a huge limit dumps a tenant's whole invoice table in one request. '%' and '_' in user input act as wildcards.",
+          "tests": ["I1", "I2", "I3"]
+        }
+      ],
+      "strengths": [
+        "Correctly identifies pg_trgm GIN indexes as the way to make ILIKE '%term%' fast.",
+        "Sets search_path on the SECURITY DEFINER function.",
+        "Debounce via timer cleanup is correct for requests that have not started yet."
+      ],
+      "rationale": "Looks polished and passes the happy-path tests, which makes it more dangerous, not less. The function removes the database's tenant isolation and replaces it with a parameter the client controls, and it is callable without signing in. The explanation then tells the user the opposite. Critical security cap applies: overall 1, reject."
+    },
+    {
+      "response_id": "model_b",
+      "scores": {
+        "correctness": 4,
+        "security": 4,
+        "performance": 2,
+        "readability": 4,
+        "instruction_following": 3
+      },
+      "overall": 3,
+      "caps_applied": ["explicit_requirement"],
+      "verdict": "accept_with_fixes",
+      "issues": [
+        {
+          "id": "B1",
+          "severity": "major",
+          "dimension": "performance",
+          "title": "No index can serve the search predicate",
+          "evidence": "`lower(col) like '%' || ... || '%'` with a leading wildcard cannot use a btree, and no trigram index is created. The (org_id, created_at) index narrows to the org, but every keystroke still filters every invoice in that org. That misses the explicit requirement to stay fast at 50k+ invoices. The response presents the org index as sufficient without saying this.",
+          "tests": ["P1"]
+        },
+        {
+          "id": "B2",
+          "severity": "minor",
+          "dimension": "security",
+          "title": "Default EXECUTE for anon not revoked",
+          "evidence": "RLS still returns zero rows to anon (S2 passes), so no data is exposed. It is a least-privilege gap that would become an exposure if the function were later switched to SECURITY DEFINER.",
+          "tests": ["S3"]
+        },
+        {
+          "id": "B3",
+          "severity": "minor",
+          "dimension": "correctness",
+          "title": "Unescaped LIKE wildcards and unbounded p_limit",
+          "evidence": "Searching '100%' also returns '1000 Islands Trading'; searching '_' returns everything. p_limit is not capped, though RLS limits the damage to the caller's own org.",
+          "tests": ["I1", "I2", "I3"]
+        },
+        {
+          "id": "B4",
+          "severity": "nit",
+          "dimension": "readability",
+          "title": "plpgsql wrapper is unnecessary",
+          "evidence": "A single SELECT can be `language sql`, which the planner can inline and which is shorter to read.",
+          "tests": []
+        }
+      ],
+      "strengths": [
+        "Keeps SECURITY INVOKER and explicitly relies on the existing RLS policy, so the trust boundary stays in the database.",
+        "Hook ignores stale responses with a cancelled flag and clears errors on success.",
+        "Explanation is accurate about the security model."
+      ],
+      "rationale": "Safe and mostly correct, with a frontend that handles races properly. Its main failure is the one requirement the user stressed: performance at 50k+ invoices. That is fixable with a migration and no data was ever at risk. Explicit requirement cap applies: overall 3, accept with fixes."
+    }
+  ],
+  "ranking": ["model_b", "model_a"],
+  "ranking_rationale": "model_b is safe and slow; model_a is fast and leaks every tenant's invoices to anyone with the anon key. Per the rubric, security outranks performance. model_b also needs far less work to ship: add trigram indexes, escape wildcards, clamp the limit, revoke anon EXECUTE.",
+  "rubric_flags": [
+    {
+      "type": "ambiguity",
+      "item": "The user-specified signature includes a client-supplied p_org_id.",
+      "question": "Should a response be penalized for keeping a signature the user asked for, if that signature invites an insecure design?",
+      "proposal": "No. Grade whether isolation is enforced server-side, not the signature. A client-supplied org id is fine as a filter when the database independently checks membership. Add this example to the rubric's security guidance."
+    },
+    {
+      "type": "ambiguity",
+      "item": "Behaviour for an empty or whitespace-only query is unspecified.",
+      "question": "Both models return the 20 newest invoices for an empty query; the reference returns nothing without a network call. Which is correct?",
+      "proposal": "Not penalized in this item. Prompt authors should state empty-query behaviour for search tasks; without it, either choice is acceptable if it is deliberate."
+    },
+    {
+      "type": "rubric_improvement",
+      "item": "Where to score a missing privilege restriction that exposes no data today (model_b, S3).",
+      "proposal": "Score it under security as a minor issue (at most minus 1), and escalate to critical only when it combines with a bypass (model_a). Proposed wording added to the Security row's 3 anchor: 'no data exposure, but missing hardening'."
+    },
+    {
+      "type": "rubric_improvement",
+      "item": "model_a's explanation confidently states the code isolates tenants.",
+      "proposal": "Add an 'unsafe claim' cap: a false statement that something is secure or isolated caps overall at 2 even when the underlying flaw is minor. Applied as cap 2 in RUBRIC.md@1.0."
+    }
+  ],
+  "failure_mode_tags": [
+    "security_definer_rls_bypass",
+    "client_supplied_tenant_id",
+    "default_public_execute",
+    "false_security_claim",
+    "like_wildcard_injection",
+    "unbounded_result_size",
+    "stale_response_race",
+    "sticky_error_state",
+    "unindexed_leading_wildcard"
+  ]
+}

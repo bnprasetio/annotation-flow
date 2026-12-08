@@ -1,0 +1,28 @@
+{
+  "name": "fullstack-eval-sample",
+  "version": "1.0.0",
+  "description": "Full-stack AI code evaluation sample: task, two graded model responses, reference solution, sandboxed tests, JSONL record.",
+  "scripts": {
+    "test": "VARIANT=reference vitest run",
+    "test:model-a": "VARIANT=model_a vitest run",
+    "test:model-b": "VARIANT=model_b vitest run",
+    "verify": "node scripts/verify.mjs"
+  },
+  "author": "Bayu Nanda Prasetio",
+  "license": "MIT",
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.2",
+    "@supabase/supabase-js": "^2.120.0",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^26.6.11",
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
+    "jsdom": "^31.0.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^7.0.2",
+    "vitest": "^2.1.9"
+  },
+  "private": true,
+  "type": "module"
+}
